@@ -61,7 +61,7 @@ export class CameraRig {
     const sepRate = this.prevSep !== undefined ? (separation - this.prevSep) / Math.max(dt, 1e-4) : 0;
     this.prevSep = separation;
     const sepAhead = separation + Math.max(0, sepRate) * 0.45;
-    const sepFactor = phase === 'release' ? 0.95 : 0.85;
+    const sepFactor = phase === 'release' ? 0.95 : (phase === 'dance' ? 0.7 : 0.85);
     const sepCap = phase === 'release' ? 170 : (phase === 'climb' ? 95 : 175);
     // portrait screens see a narrow horizontal slice: pull back so both
     // birds still fit across the frame
