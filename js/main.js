@@ -1,197 +1,101 @@
-// The Art of Letting Go — main loop. Two eagles, one coupling process:
-// encounter, dance, trust, surrender, release, climb, and again. Physics
-// runs at a fixed 120 Hz; rendering interpolates by simply stepping the
-// sim in substeps each frame.
-
-import * as THREE from 'three';
-import { Bird, up3 } from './flight.js';
-import { Director } from './director.js';
-import { Eagle } from './eagle.js';
-import { Sky, MOODS } from './sky.js';
-import { CameraRig } from './camera.js';
-
-const canvas = document.getElementById('scene');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.06;
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.1, 30000);
-camera.position.set(50, 436, 30);
-
-const sky = new Sky(scene);
-const rig = new CameraRig(camera);
-
-// Male (lighter) and female (~25% heavier, longer wing) — the cartwheel's
-// center sits closer to her, so the pair is never a mirror image. Both start
-// on their encounter circles with tangent velocity, already soaring.
-const birdA = new Bird({ mass: 4.4, span: 2.0, area: 0.60, pos: up3(-35, 430, -40), vel: up3(0, 0, 13.2) });
-const birdB = new Bird({ mass: 5.6, span: 2.24, area: 0.70, pos: up3(63.7, 445, 103.5), vel: up3(11.2, 0, 6.6) });
-const eagleA = new Eagle({ span: 2.0 });
-const eagleB = new Eagle({ span: 2.24 });
-scene.add(eagleA.group, eagleB.group);
-
-const director = new Director(birdA, birdB);
-
-const v3 = (v) => new THREE.Vector3(v.x, v.y, v.z);
-const _m = new THREE.Matrix4();
-const _q = new THREE.Quaternion();
-const _q2 = new THREE.Quaternion();
-
-function freeQuat(bird) {
-  const f = bird.frame();
-  _m.makeBasis(v3(f.right), v3(f.up), v3(f.forward).multiplyScalar(-1));
-  return new THREE.Quaternion().setFromRotationMatrix(_m);
+// Each flight mark records position in the frame, apparent wingspan, heading and bank.
+// Headings are unwrapped so a full circle carries through the interpolation.
+const paths = [
+ [[0,.08,.59,.23,57,-24],[4,.26,.43,.29,53,-15],[8,.49,.30,.33,78,15],[11,.60,.31,.30,139,48],[14,.57,.43,.27,218,54],[17,.43,.44,.31,289,40],[20,.40,.32,.34,357,29],[23,.49,.26,.34,421,26],[25,.53,.28,.34,460,44]],
+ [[0,.83,.38,.13,273,40],[4,.69,.37,.17,253,21],[8,.50,.47,.22,238,-28],[11,.40,.48,.25,291,-46],[14,.39,.35,.29,358,-43],[17,.53,.28,.26,426,-20],[20,.63,.33,.25,509,35],[23,.60,.36,.28,592,49],[25,.53,.28,.30,642,60]]
+];
+const exits=[
+ [[34,.58,.63,.35,92,-30],[36,.72,.68,.37,90,-39],[39,.84,.53,.30,42,-30],[44,.87,.33,.20,7,-24],[50,.94,.22,.12,61,6]],
+ [[34,.54,.65,.29,262,24],[36,.41,.72,.32,260,35],[39,.25,.62,.30,308,48],[44,.17,.42,.21,342,32],[50,.09,.30,.14,294,10]]
+];
+const rad=Math.PI/180;
+const clamp=v=>Math.min(1,Math.max(0,v));
+const mix=(a,b,k)=>a+(b-a)*k;
+function ramp(a,b,t){const u=clamp((t-a)/(b-a));return u*u*(3-2*u)}
+function curve(knots,t){
+ if(t<=knots[0][0])return knots[0].slice(1);
+ if(t>=knots.at(-1)[0])return knots.at(-1).slice(1);
+ const i=knots.findIndex(p=>p[0]>t)-1;
+ const a=knots[Math.max(0,i-1)],b=knots[i],c=knots[i+1],d=knots[Math.min(i+2,knots.length-1)];
+ const dt=c[0]-b[0],u=(t-b[0])/dt,v=1-u;
+ return b.slice(1).map((p,j)=>{const k=j+1;return v*v*(1+2*u)*p+u*u*(3-2*u)*c[k]+dt*u*v*(v*(c[k]-a[k])/(c[0]-a[0])-u*(d[k]-b[k])/(d[0]-b[0]))});
 }
-
-function pairQuat(bird) {
-  const pf = bird.pairFrame;
-  const zAxis = v3(pf.out).multiplyScalar(-1);
-  const yAxis = v3(pf.axis);
-  const xAxis = new THREE.Vector3().crossVectors(yAxis, zAxis).normalize();
-  const y2 = new THREE.Vector3().crossVectors(zAxis, xAxis).normalize();
-  _m.makeBasis(xAxis, y2, zAxis);
-  return new THREE.Quaternion().setFromRotationMatrix(_m);
+const canvas=document.querySelector('canvas'), ctx=canvas.getContext('2d'), sea=document.querySelector('#sea');
+async function plate(name){const img=new Image();img.src='art/'+name+'.webp';await img.decode();return img}
+const birds=await Promise.all([plate('umber'),plate('silver'),sea.decode()]).then(a=>a.slice(0,2));
+let w,h,dpr;
+function resize(){w=canvas.clientWidth;h=canvas.clientHeight;dpr=Math.min(devicePixelRatio,2);canvas.width=Math.round(w*dpr);canvas.height=Math.round(h*dpr)}
+// The inner wing rotates at the shoulder. The wrist lags the shoulder on a
+// downstroke and flexes the outer primaries back on the recovery stroke.
+function stroke(t,id){
+ const beats=id?[3.1,4.16,12.2,19.6,35.3,36.48,41.2]:[1.3,2.45,10.4,16.3,34.9,36.0,40.0];
+ return beats.reduce((v,start)=>{const u=clamp((t-start)/(1.03+id*.12));return v+Math.sin(u*2*Math.PI)*Math.sin(Math.PI*u)**1.5},0);
 }
-
-let releaseQuats = null;
-let lastPhase = 'encounter';
-
-function placeEagle(eagle, bird, dt) {
-  eagle.group.position.copy(v3(bird.pos));
-  let q;
-  if (bird.pairFrame) {
-    q = pairQuat(bird);
-    if (director.blend < 1) q = freeQuat(bird).slerp(q, director.blend);
-  } else if (releaseQuats && director.phase === 'release' && director.phaseTime < 0.6) {
-    const k = director.phaseTime / 0.6;
-    q = releaseQuats.get(bird).clone().slerp(freeQuat(bird), k * k * (3 - 2 * k));
-  } else {
-    q = freeQuat(bird);
-  }
-  eagle.group.quaternion.copy(q);
-
-  const inPair = !!bird.pairFrame;
-  const theta = director.pair ? director.pair.theta : 0;
-  const paddle = inPair
-    ? Math.sin(theta + (bird === birdA ? 0 : Math.PI)) * 0.30 * Math.sign(director.pair.omega)
-    : 0;
-  eagle.update({
-    flapPhase: bird.flapPhase,
-    flapPower: inPair ? 0 : bird.flapPower,
-    load: bird.load,
-    speed: bird.speed,
-    bank: inPair ? 0 : bird.bank,
-    aoa: inPair ? 0.10 : bird.aoa,
-    flare: bird.flare,
-    seed: bird.noiseSeed,
-    paddle,
-    pairSpread: inPair ? 1 : 0,
-    pairLook: inPair,
-  }, dt);
+function pose(t,id){
+ const lock=ramp(21.9,25,t)*(1-ramp(33.7,36.2,t));
+ const [x,y,size,head,bank]=curve(t<30?paths[id]:exits[id],t);
+ const u=clamp((t-24.4)/10.1);
+ const theta=462+id*180+35*u+292*u*u+7*Math.sin(3*u);
+ const near=1-ramp(35,48,t);
+ const yaw=head+Math.atan2(Math.sin((theta-head)*rad),Math.cos((theta-head)*rad))/rad*lock;
+ const roll=mix(bank,(id?52:41)+20*Math.sin(u*7+id),lock)*rad;
+ const span=mix(size,id?.30:.345,lock)*Math.min(w,h*1.85)*mix(1.28,1,clamp(w/h-.55));
+ const gripX=(.517+.045*u+.012*Math.sin(6*u))*w;
+ const gripY=(.273+.045*u+.327*u*u)*h;
+ return {x:mix(x*w,gripX,lock),y:mix(y*h,gripY,lock),size:span,head:yaw*rad,bank:roll,lock,near,u};
 }
-
-// mood lerp
-const moodCur = {};
-for (const k of ['zenith', 'mid', 'horizon', 'sun', 'hemiSky']) moodCur[k] = new THREE.Color(MOODS.encounter[k]);
-moodCur.haze = MOODS.encounter.haze;
-const moodTmp = new THREE.Color();
-function updateMood(dt) {
-  const target = MOODS[director.phase] || MOODS.encounter;
-  const k = Math.min(1, dt * 0.5);
-  for (const key of ['zenith', 'mid', 'horizon', 'sun', 'hemiSky']) {
-    moodTmp.set(target[key]);
-    moodCur[key].lerp(moodTmp, k);
-  }
-  moodCur.haze += (target.haze - moodCur.haze) * k;
-  sky.uniforms.uZenith.value.copy(moodCur.zenith);
-  sky.uniforms.uMid.value.copy(moodCur.mid);
-  sky.uniforms.uHorizon.value.copy(moodCur.horizon);
-  sky.uniforms.uSunColor.value.copy(moodCur.sun);
-  sky.sun.color.copy(moodCur.sun);
-  sky.hemi.color.copy(moodCur.hemiSky);
-  sky.uniforms.uHaze.value = moodCur.haze;
-  scene.fog.color.copy(moodCur.horizon);
+function drawBird(t,id,p){
+ const img=birds[id],beats=stroke(t,id),lag=stroke(t-.115,id);
+ ctx.save();ctx.translate(p.x,p.y);ctx.rotate(p.head);
+ // As the breast leans away from the viewer, the bent legs reach toward the
+ // common pivot. Both sets of toes close on the same point in the painting.
+ const reach=p.lock*.090*p.size;
+ const footX=p.lock*(id?-.026:.018)*p.size;
+ ctx.translate(-footX,-reach);
+ const section=(u)=>{
+   const a=Math.abs(u), side=Math.sign(u);
+   const shoulder=.24+.52*beats+.075*Math.sin(t*1.05+id*3+side*.36);
+   const wrist=.30*lag-.22*beats+.10*Math.sin(t*1.55+id+side*.55);
+   const arm=Math.min(a,.27),hand=Math.max(0,a-.27);
+   const b=p.bank*side;
+   const x=side*(arm*Math.cos(b+shoulder)+hand*Math.cos(b+shoulder+wrist));
+   const depth=arm*Math.sin(b+shoulder)+hand*Math.sin(b+shoulder+wrist);
+   return [x*p.size,(depth*.53+hand*(.09+.28*p.lock))*p.size,1+.17*depth];
+ };
+ const n=64,step=img.width/n;
+ for(let i=0;i<n;i++){
+   const u=i/n-.5,A=section(u),B=section((i+1)/n-.5);
+   ctx.save();
+   ctx.transform((B[0]-A[0])/step,(B[1]-A[1])/step,0,p.size/img.width*A[2],A[0],A[1]);
+   ctx.drawImage(img,i*step,0,step,img.height,0,-img.height*.553,step+.55,img.height);
+   ctx.restore();
+ }
+ if(p.lock>.01){
+   ctx.strokeStyle='#866a45';ctx.lineCap='round';ctx.lineWidth=Math.max(.6,p.size*.007);
+   for(const side of [-1,1]){
+     ctx.beginPath();ctx.moveTo(side*.021*p.size,0);
+     ctx.quadraticCurveTo(side*.032*p.size,reach*.64,footX+side*p.size*.009,reach);
+     ctx.stroke();
+     ctx.beginPath();ctx.lineWidth=Math.max(.5,p.size*.003);ctx.moveTo(footX+side*p.size*.009,reach);ctx.quadraticCurveTo(footX,reach+p.size*.012,footX-side*.006*p.size,reach);ctx.stroke();
+   }
+ }
+ ctx.restore();
 }
-
-const STEP = 1 / 120;
-window.__scene = scene; // debug/inspection hook
-window.__sky = sky;
-function simStep(dt) {
-  director.step(dt);
-  if (director.phase !== 'surrender') {
-    birdA.step(dt);
-    birdB.step(dt);
-  }
-  if (lastPhase === 'surrender' && director.phase === 'release') {
-    releaseQuats = new Map([[birdA, eagleA.group.quaternion.clone()], [birdB, eagleB.group.quaternion.clone()]]);
-  }
-  lastPhase = director.phase;
+function paint(t){
+ ctx.setTransform(dpr,0,0,dpr,0,0);ctx.clearRect(0,0,w,h);
+ const fall=ramp(24,35,t),lift=ramp(36,50,t);
+ sea.style.transform='translate('+(-.55*Math.sin(t*.095))+'%,'+(-2.4*fall+1.3*lift)+'%) scale('+(1.075+.034*ramp(10,25,t)-.033*lift)+')';
+ const a=pose(t,0),b=pose(t,1);
+ drawBird(t,1,b);drawBird(t,0,a);
 }
-
-let last = performance.now();
-let acc = 0;
-function frame(now) {
-  requestAnimationFrame(frame);
-  if (window.__sim && window.__sim.frozen) { renderer.render(scene, camera); return; }
-  const dt = Math.min((now - last) / 1000, 0.05);
-  last = now;
-  acc += dt;
-  while (acc >= STEP) { simStep(STEP); acc -= STEP; }
-  placeEagle(eagleA, birdA, dt);
-  placeEagle(eagleB, birdB, dt);
-  const sep = birdA.pos.clone().sub(birdB.pos).length();
-  rig.update(dt, director.pairCenter(), director.phase, director.cycle, sep, director.pair ? director.pair.axis : null, birdB.pos.clone().sub(birdA.pos));
-  updateMood(dt);
-  sky.update(dt, camera.position);
-  renderer.render(scene, camera);
-}
-requestAnimationFrame(frame);
-
-window.addEventListener('resize', () => {
-  camera.aspect = window.innerWidth / window.innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(window.innerWidth, window.innerHeight);
-});
-
-// Verification hook: deterministic stepping + state dump for headless checks.
-window.__sim = {
-  director, birdA, birdB,
-  step(seconds) {
-    const n = Math.round(seconds / STEP);
-    for (let i = 0; i < n; i++) simStep(STEP);
-    // advance camera/mood/sky in frame-sized increments so stepped
-    // screenshots match real-time framing
-    const frames = Math.max(1, Math.round(seconds * 60));
-    for (let i = 0; i < frames; i++) {
-      const sep = birdA.pos.clone().sub(birdB.pos).length();
-      rig.update(1 / 60, director.pairCenter(), director.phase, director.cycle, sep, director.pair ? director.pair.axis : null, birdB.pos.clone().sub(birdA.pos));
-      updateMood(1 / 60);
-      sky.update(1 / 60, camera.position);
-    }
-    placeEagle(eagleA, birdA, STEP);
-    placeEagle(eagleB, birdB, STEP);
-    renderer.render(scene, camera);
-  },
-  state() {
-    return {
-      phase: director.phase,
-      phaseTime: director.phaseTime,
-      cycle: director.cycle,
-      A: { pos: [birdA.pos.x, birdA.pos.y, birdA.pos.z], speed: birdA.speed },
-      B: { pos: [birdB.pos.x, birdB.pos.y, birdB.pos.z], speed: birdB.speed },
-      sep: birdA.pos.clone().sub(birdB.pos).length(),
-      pair: director.pair ? {
-        alt: director.pair.com.y, omega: director.pair.omega,
-        revs: director.pair.revs, peakSpeed: director.pair.peakSpeed,
-      } : null,
-      falls: director.stats.falls,
-      cam: [camera.position.x, camera.position.y, camera.position.z],
-      look: [rig.lookTarget.x, rig.lookTarget.y, rig.lookTarget.z],
-      radius: rig.radius,
-    };
-  },
-};
+const mark=new URLSearchParams(location.search).get('at');
+let time=mark===null?0:clamp((Number(mark)||0)/50)*50;
+let paused=mark!==null||matchMedia('(prefers-reduced-motion: reduce)').matches;
+let last=0,raf=0;
+function tick(now){raf=0;if(last)time=Math.min(50,time+(now-last)/1000);last=now;paint(time);if(time<50&&!paused)raf=requestAnimationFrame(tick)}
+function toggle(replay=false){if(replay||time>=50){time=0;paused=false}else paused=!paused;cancelAnimationFrame(raf);last=0;if(!paused)raf=requestAnimationFrame(tick)}
+canvas.onclick=()=>toggle();
+window.onkeydown=e=>{if(e.code==='Space'){e.preventDefault();toggle()}if(e.key.toLowerCase()==='r')toggle(true)};
+document.addEventListener('visibilitychange',()=>{last=0});
+window.onresize=()=>{resize();paint(time)};
+resize();paint(time);if(!paused)raf=requestAnimationFrame(tick);
