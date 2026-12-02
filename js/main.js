@@ -4,7 +4,7 @@ import {atmosphere} from './atmosphere.js';
 const canvas=document.querySelector('canvas');
 const renderer=new T.WebGLRenderer({canvas,antialias:true,powerPreference:'high-performance'});
 renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=.96;
-const scene=new T.Scene(),sky=atmosphere(scene),camera=new T.PerspectiveCamera(36,1,.04,360);
+const scene=new T.Scene(),sky=atmosphere(scene),camera=new T.PerspectiveCamera(36,1,.40,360);
 const birds=[eagle(0),eagle(1)];birds.forEach((b,i)=>{scene.add(b.root);b.root.scale.setScalar(i?.90:1)});
 const vec=(x,y,z)=>new T.Vector3(x,y,z),sat=T.MathUtils.clamp;
 const ramp=(a,b,t)=>T.MathUtils.smoothstep(t,a,b);
@@ -88,7 +88,7 @@ function draw(t){
  const a=animateBird(birds[0],0,t),b=animateBird(birds[1],1,t),mid=a.clone().lerp(b,.46);
  const contact=ramp(16,23,t)*(1-ramp(33,40,t)),wide=a.distanceTo(b);
  const center=mid.clone();center.y-=.22+.15*ramp(30,40,t);
- const distance=(8.1+wide*.80-.6*contact)*Math.max(1,1.58/camera.aspect);
+ const distance=Math.max(8.1+wide*.80-.6*contact,(wide+4.2)/(.64*camera.aspect));
  const az=-.16+.34*ramp(2,23,t)-.23*ramp(31,46,t);
  camera.position.copy(center).add(vec(distance*Math.sin(az),distance*(.19+.17*contact),distance*Math.cos(az)));
  camera.lookAt(center);sky.position.copy(camera.position);renderer.render(scene,camera);
